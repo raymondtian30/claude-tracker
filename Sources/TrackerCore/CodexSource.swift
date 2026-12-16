@@ -182,10 +182,13 @@ public enum CodexSource {
 
     /// Update `sourceState` from Codex's session logs. Sets
     /// sourceState["error"] to a message if a file couldn't be read, else null.
-    public static func scanCodex(_ sourceState: inout JSONObject, sessionsDir: URL = codexSessionsDir) {
+    public static func scanCodex(_ sourceState: inout JSONObject, sessionsDir: URL = codexSessionsDir,
+                                 additionalDirs: [URL] = []) {
         var files = sourceState.object("files") ?? [:]
         var errors = [String]()
-        for path in SourceFile.find(in: sessionsDir, suffixes: [".jsonl"]) {
+        let primary = Set(SourceFile.find(in: sessionsDir, suffixes: [".jsonl"]))
+        let extra = additionalDirs.flatMap { SourceFile.find(in: $0, suffixes: [".jsonl"]) }
+        for path in primary.union(extra).sorted() {
             guard let stat = SourceFile.Stat(path) else { continue }
             // Files saved before rate limits were read ("limits" missing), or by
             // an older `fileVersion`, are read once more.
@@ -196,7 +199,7 @@ public enum CodexSource {
             do {
                 let (daily, limits) = try readCodex(path)
                 files[path] = ["size": stat.size, "mtime": stat.mtime, "daily": daily,
-                               "limits": limits ?? NSNull(), "v": fileVersion] as JSONObject
+                               "limits": (primary.contains(path) ? limits : nil) ?? NSNull(), "v": fileVersion] as JSONObject
             } catch {
                 errors.append(SourceFile.message(error))
             }

@@ -98,3 +98,41 @@ private func paths(_ tmp: TempDir) -> [String: URL] {
     #expect(state.int("grand_total") == 10)
     #expect(Tools.toolView(state, "codex").grandTotal == 6)
 }
+
+@Test func meshRouterAccountsTrackModelsAcrossScans() throws {
+    let tmp = TempDir()
+    var p = paths(tmp)
+    let root = tmp.url("accounts")
+    p["mesh_accounts"] = root
+    let first = root.appendingPathComponent(UUID().uuidString)
+    let second = root.appendingPathComponent(UUID().uuidString)
+    let file = first.appendingPathComponent("projects/p/s.jsonl")
+    let line = jsonLine([
+        "type": "assistant", "timestamp": "2026-07-29T12:00:00.000Z",
+        "message": ["model": "mistralai/mistral-large", "usage": ["input_tokens": 9]],
+    ])
+    writeText(file, line)
+    writeText(root.appendingPathComponent("other/projects/p/s.jsonl"), line)
+    writeText(second.appendingPathComponent("sessions/2026/rollout.jsonl"), [
+        ["timestamp": "2026-07-29T12:00:00.000Z", "type": "turn_context", "payload": ["model": "gpt-x"]],
+        ["timestamp": "2026-07-29T12:00:00.000Z", "type": "token_usage_record",
+         "payload": ["response_id": "r", "usage": ["input_tokens": 4, "output_tokens": 2]]],
+    ].map(jsonLine).joined())
+    let both = ["claude_code", "codex"]
+    #expect(Tools.detectTools(paths: p) == both)
+    var state = JSONObject()
+    try Tools.scanTools(&state, enabled: ["codex"], paths: p)
+    #expect(Tools.combinedView(state, enabled: both).grandTotal == 6)
+    writeText(p["claude_code"]!.appendingPathComponent("p/s.jsonl"), line)
+    try Tools.scanTools(&state, enabled: both, paths: p)
+    #expect(Tools.combinedView(state, enabled: both).grandTotal == 24)
+    writeText(file, line + line)
+    writeText(second.appendingPathComponent("projects/p/s.jsonl"), line)
+    try Tools.scanTools(&state, enabled: both, paths: p)
+    try Tools.scanTools(&state, enabled: both, paths: p)
+    let view = Tools.combinedView(state, enabled: both)
+    #expect(view.grandTotal == 42)
+    let models = dig(view.daily, "2026-07-29", "models")
+    #expect(JSON.int(dig(models, "mistralai/mistral-large", "input")) == 36)
+    #expect(JSON.int(dig(models, "gpt-x", "output")) == 2)
+}
