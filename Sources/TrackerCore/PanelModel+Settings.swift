@@ -86,8 +86,13 @@ extension PanelModel {
     /// tool picked in Settings added up) once two or more tools are on, then
     /// each tool and provider.
     public static func viewChoices(_ state: JSONObject, detected: [String]) -> [(key: String, name: String)] {
-        let choices = toolChoices(state, detected: detected)
+        var choices = toolChoices(state, detected: detected)
         let tools = choices.filter { Tools.toolNames[$0.key] != nil }
+        let enabled = strings(state["enabled_tools"])
+        if state.object("sources")?[MeshRouter.key] != nil,
+           enabled.contains("claude_code") || enabled.contains("codex") {
+            choices.insert((MeshRouter.key, "Mesh Router"), at: tools.count)
+        }
         if tools.count >= 2 {
             return [(key: "all", name: "All AIs")] + choices
         }

@@ -294,7 +294,7 @@ public enum PanelModel {
         ]
         // A running session can't be tied to one provider, so provider views
         // have no Live tab.
-        if Providers.providerNames[view.key] == nil {
+        if view.key != MeshRouter.key && Providers.providerNames[view.key] == nil {
             if let live = live {
                 // The app passes the whole Live tab's data; `sessions` and
                 // `plugins` are what tests and older callers pass instead.
@@ -333,7 +333,7 @@ public enum PanelModel {
         if let error = view.error, !error.isEmpty {
             return "\(name) data couldn't be read: \(error)"
         }
-        if Tools.toolNames[key] != nil {
+        if key == MeshRouter.key || Tools.toolNames[key] != nil {
             if d.daily.isEmpty && d.grandTotal == 0 {
                 return "No \(name) usage found on this Mac yet."
             }

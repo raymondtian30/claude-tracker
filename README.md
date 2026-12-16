@@ -13,7 +13,7 @@ By default it never connects to the internet or sends your data anywhere. The on
 - Usage data your AI coding tools already keep on your own Mac, only for the tools you turn on:
   - **Claude Code:** its logs in `~/.claude/projects/`; for the Active Sessions tab's Plugins list, also your plugin settings (`~/.claude/settings.json` and an open project's `.claude/settings.json` / `settings.local.json`), `~/.claude/plugins/installed_plugins.json`, and each enabled plugin's own folder (to see which skills, agents, hooks and MCP servers it has)
   - **Codex:** its session logs in `~/.codex/sessions/`
-  - **Mesh Router:** when scanning Claude Code or Codex, the tracker also reads that tool’s logs in `~/Library/Application Support/tokencount/accounts/<account UUID>/projects/` or `sessions/`, respectively. Existing and new usage appears under the corresponding tool and the model ID recorded in each log. Extra accounts do not set your main account’s usage limits. Direct API calls outside these CLI logs are excluded.
+  - **Mesh Router** — Choose Tracking → Mesh Router for desktop usage from enabled Claude Code and Codex tools. The tracker matches session IDs in `~/Library/Application Support/tokencount/events/` to default CLI logs and includes extra account logs under `tokencount/accounts/<account UUID>/`. This view is a subset of All AIs. Extra accounts do not set your main account’s limits. Direct API calls without CLI logs are excluded.
   - **opencode:** its database at `~/.local/share/opencode/opencode.db`, opened read-only
   - **Gemini CLI:** its saved chat sessions in `~/.gemini/tmp/<project>/chats/` (and each project's `.project_root` file, for the folder name)
 
@@ -174,7 +174,7 @@ This removes it from starting at login and deletes **Claude Tracker** from your 
 
 ## Version and credits
 
-Current version: **3.12.0**, following [Semantic Versioning](https://semver.org) (MAJOR.MINOR.PATCH). The version lives in `Sources/TrackerCore/Version.swift` and is shown in Settings.
+Current version: **3.13.0**, following [Semantic Versioning](https://semver.org) (MAJOR.MINOR.PATCH). The version lives in `Sources/TrackerCore/Version.swift` and is shown in Settings.
 
 - Original app by Brody Kretz ([BrodyKretz](https://github.com/BrodyKretz/claude-token-counter))
 - Redesign, new features and the Swift rewrite by Raymond Tian ([raymondtian30](https://github.com/raymondtian30/claude-tracker))

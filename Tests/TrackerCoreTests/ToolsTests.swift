@@ -132,7 +132,46 @@ private func paths(_ tmp: TempDir) -> [String: URL] {
     try Tools.scanTools(&state, enabled: both, paths: p)
     let view = Tools.combinedView(state, enabled: both)
     #expect(view.grandTotal == 42)
+    state["enabled_tools"] = both
+    #expect(MeshRouter.view(state).grandTotal == 33)
     let models = dig(view.daily, "2026-07-29", "models")
     #expect(JSON.int(dig(models, "mistralai/mistral-large", "input")) == 36)
     #expect(JSON.int(dig(models, "gpt-x", "output")) == 2)
+}
+
+@Test func meshRouterDesktopAttributesDefaultLogsWithoutDoubleCounting() throws {
+    let tmp = TempDir()
+    var p = paths(tmp)
+    let id = UUID().uuidString.lowercased()
+    let native = UUID().uuidString.lowercased()
+    let line = jsonLine([
+        "type": "assistant", "timestamp": "2026-07-29T12:00:00Z",
+        "message": ["model": "claude-opus-5-5", "usage": ["input_tokens": 2, "output_tokens": 12,
+            "cache_creation_input_tokens": 35753, "cache_read_input_tokens": 10394]],
+    ])
+    let chat = p["claude_code"]!.appendingPathComponent("p/\(id).jsonl")
+    writeText(chat, line)
+    writeText(p["claude_code"]!.appendingPathComponent("p/unrelated.jsonl"), line)
+    writeText(p["codex"]!.appendingPathComponent("rollout-\(native).jsonl"), jsonLine([
+        "timestamp": "2026-07-29T12:00:00Z", "type": "token_usage_record",
+        "payload": ["response_id": "r", "usage": ["input_tokens": 6]],
+    ]))
+    let both = ["claude_code", "codex"]
+    var state: JSONObject = ["enabled_tools": both, "selected_tool": "mesh_router"]
+    try Tools.scanTools(&state, enabled: both, paths: p)
+    p["mesh_events"] = tmp.url("events")
+    writeText(tmp.url("events/\(id).jsonl"), jsonLine(["kind": ["usageUpdated": ["inputTokens": 999]]]))
+    writeText(tmp.url("events/\(UUID().uuidString).jsonl"),
+              jsonLine(["kind": ["sessionStarted": ["nativeId": native.uppercased()]]]))
+    for _ in 0..<2 {
+        let scan = UsageScan(state: state, paths: p)
+        #expect(scan.errors.isEmpty)
+        #expect(scan.apply(to: &state))
+        #expect(scan.view.name == "Mesh Router")
+        #expect(scan.view.grandTotal == 46167)
+        #expect(Tools.combinedView(state, enabled: both).grandTotal == 92328)
+    }
+    writeText(chat, line + line)
+    state["enabled_tools"] = ["claude_code"]
+    #expect(UsageScan(state: state, paths: p).view.grandTotal == 92322)
 }
