@@ -56,9 +56,9 @@ final class PanelController: NSObject {
     var animationTimer: AnyObject?
 
     var selected: String { selection.selected }
-    /// Called just before the panel opens, so the app can draw fresh data
-    /// then instead of on every scan while nobody's looking.
-    var onWillShow: (() -> Void)?
+    /// Refresh the prepared contents only after a successful presentation,
+    /// including when AppKit needed another attempt to show the popover.
+    var onDidShow: (() -> Void)?
 
     init(onAction: @escaping ActionHandler, onTabChange: ((String) -> Void)? = nil,
          selectedTab: String = "overview") {
@@ -99,23 +99,12 @@ final class PanelController: NSObject {
         button.target = self
         button.action = #selector(statusItemClicked(_:))
         self.button = button
-        // The pointer reaching the icon is the best sign of a click to come:
-        // `onHover` lets the app have the panel ready before it.
-        button.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                              owner: self, userInfo: nil))
-    }
-
-    /// Called when the pointer enters the menu bar icon.
-    var onHover: (() -> Void)?
-
-    @objc func mouseEntered(with event: NSEvent) {
-        onHover?()
     }
 
     @objc private func statusItemClicked(_ sender: Any?) {
         // Showing the popover while the status bar button is still handling
         // its click fails silently, so open it on the next run-loop pass.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.toggle() }
+        DispatchQueue.main.async { [weak self] in self?.toggle() }
     }
 
     func toggle() {
@@ -127,7 +116,6 @@ final class PanelController: NSObject {
         if popover.isShown {
             close(animated: true)
         } else {
-            onWillShow?()
             show(retriesLeft: 3)
         }
     }
@@ -135,7 +123,6 @@ final class PanelController: NSObject {
     /// Open the panel if it isn't already open.
     func show() {
         if button != nil && !popover.isShown {
-            onWillShow?()
             show(retriesLeft: 3)
         }
     }
@@ -160,6 +147,7 @@ final class PanelController: NSObject {
         if popover.isShown {
             followSpaces(root.window)
             startMonitors()
+            onDidShow?()
             if animationSeconds > 0 {
                 animate(unfolding: true)
             }
@@ -308,6 +296,17 @@ final class PanelController: NSObject {
            self.subtitle == subtitle, self.logo === logo, toolPicker == picker {
             return
         }
+        // A changed Live age or limit on a hidden tab must not destroy
+        // the visible SwiftUI hierarchy, its scroll position or an open menu.
+        if self.welcome == nil, welcome == nil, self.footer == footer,
+           self.subtitle == subtitle, self.logo === logo, toolPicker == picker,
+           canKeepVisibleTab(tabs) {
+            for (old, new) in zip(self.tabs, tabs) where old != new {
+                tabViews.remove(old.key)
+            }
+            self.tabs = tabs
+            return
+        }
         self.tabs = tabs
         self.footer = footer
         self.welcome = welcome
@@ -316,6 +315,16 @@ final class PanelController: NSObject {
         toolPicker = picker
         selection.update(keys: tabs.map(\.key))
         draw()
+    }
+
+    private func canKeepVisibleTab(_ next: [Tab]) -> Bool {
+        guard !tabs.isEmpty, tabs.count == next.count else { return false }
+        for (old, new) in zip(tabs, next) {
+            guard old.key == new.key, old.icon == new.icon, old.short == new.short,
+                  old.title == new.title else { return false }
+            if old.key == selection.selected && old != new { return false }
+        }
+        return true
     }
 
     /// Draw everything from scratch (new data).

@@ -46,5 +46,8 @@ let controller = onMain { () -> AppController in
     controller.start()
     return controller
 }
+let terminationObserver = NotificationCenter.default.addObserver(
+    forName: NSApplication.willTerminateNotification, object: app, queue: .main
+) { _ in onMain { controller.flushWrites() } }
 app.run()
 withExtendedLifetime((instanceLock, controller)) {}

@@ -11,6 +11,7 @@ public enum AppAction: Equatable {
     case quit
     case openSettings
     case selectTool(index: Int)
+    case menuBarModel(index: Int)
     /// Track this AI (a click in the "Show more…" window), turning it on if it's off.
     case pickTool(String)
     // Welcome picker
@@ -147,6 +148,9 @@ public enum AppAction: Equatable {
             return pick(value, [false, true]).map { .aboutView(showCredits: $0) }
         case "check_updates": return .checkUpdates
         case "open_repo": return .openRepo
+        case "menu_bar_model":
+            guard case .index(let index) = value, index >= 0 else { return nil }
+            return .menuBarModel(index: index)
         case "select_tool":
             guard case .index(let index) = value else { return nil }
             return .selectTool(index: index)

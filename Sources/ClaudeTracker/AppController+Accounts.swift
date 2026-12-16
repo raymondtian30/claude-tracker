@@ -102,6 +102,7 @@ extension AppController {
     private func showFetchedBYOK(_ provider: String, _ result: JSONObject) {
         fetchingAccounts.remove("byok:\(provider)")
         if OpencodeSource.byokProviders(state).contains(provider) {
+            invalidateUsage()
             OpencodeSource.storeBYOKFetch(&state, provider: provider, result: result)
         }
         save()

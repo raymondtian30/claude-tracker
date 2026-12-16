@@ -53,6 +53,8 @@ xcode-select --install
 
 The first time you open it, it asks which AI tools you use (Claude Code, Codex, opencode, Gemini CLI -- only the ones found on your Mac are listed) and tracks only those. If you track more than one, a dropdown at the top picks which tool you're looking at, and the menu bar and the top of the panel show that tool's icon (taken from its app or editor extension already on your Mac; the coin if none is found, and in the combined view); pick **All AIs** in that dropdown to see every tool you track added up, grouped by model.
 
+**Track a single model in the menu bar.** Open **Models → Menu bar** and pick a model ID. The menu bar shows its provider’s logo and the count for that model in your current Tracking view. Hover over the logo to see the model ID. The choice is saved separately for each view and follows the Lifetime, Today or Icon only setting. Choose **All models** to restore the view’s total. If the provider is unknown, the view keeps its usual icon. Provider logos are bundled with the app (see [icon credits](Resources/Providers/SOURCES.txt)).
+
 A panel opens with a row of tabs along the top. It always opens on **Overview**; click an icon to switch tabs:
 
 - **Overview** -- today's and lifetime totals, a chart of today's usage by hour (**1d**), the last three days by hour (**3d**, 72 bars), the last 7, 14 or 30 days (**7d**, **14d**, **30d**), **All** your history, or a **Custom** range (pick it above the chart; long ranges are grouped, for example by week, so they stay readable; move the pointer over the chart to see the hour, day or group's tokens). **Custom** opens a popup with two calendars side by side, **From** and **To**, so both dates are in view; the days between them are tinted in both, and days with no data (before your first usage, or in the future) can't be picked. Nothing changes until you click the big **Apply** button; **Cancel** or `Esc` leaves the range as it was. **Change dates** under the chart opens the popup again, and yesterday / last 7 days / this month / your biggest day
@@ -172,7 +174,7 @@ This removes it from starting at login and deletes **Claude Tracker** from your 
 
 ## Version and credits
 
-Current version: **3.11.6**, following [Semantic Versioning](https://semver.org) (MAJOR.MINOR.PATCH). The version lives in `Sources/TrackerCore/Version.swift` and is shown in Settings.
+Current version: **3.12.0**, following [Semantic Versioning](https://semver.org) (MAJOR.MINOR.PATCH). The version lives in `Sources/TrackerCore/Version.swift` and is shown in Settings.
 
 - Original app by Brody Kretz ([BrodyKretz](https://github.com/BrodyKretz/claude-token-counter))
 - Redesign, new features and the Swift rewrite by Raymond Tian ([raymondtian30](https://github.com/raymondtian30/claude-tracker))
@@ -231,7 +233,7 @@ Sources/ClaudeTracker/       the menu bar app itself (AppKit and SwiftUI)
   Panel/                     draws the panel, the Settings window and the session diagnostics window (tabs, cards, bars, chart, controls, dialogs)
   TextMeasure.swift          real text widths, for knowing when a label is cut off
   Notifier.swift             macOS notifications (UNUserNotificationCenter)
-  ToolIcons.swift            turns each tool's icon into a menu bar image (or draws a monogram)
+  ToolIcons.swift            loads bundled provider logos and local tool icons for the menu bar
   SingleInstance.swift       keeps one copy running; opening it again shows the running copy's panel
   AppController*.swift       ties it together: scanning, the menu bar, the panel, Settings, dialogs, updates, alerts
 Tests/TrackerCoreTests/      tests for the logic in the files above

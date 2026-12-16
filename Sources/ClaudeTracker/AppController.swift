@@ -5,11 +5,8 @@ import TrackerCore
 /// bar item, the panel and the Settings window; scans on a timer and acts
 /// on every click.
 ///
-/// Everything here runs on the main thread. Network fetches, the update and
-/// leaderboard work run on background queues and hand their results back to
-/// the main thread (see `inBackground`), as the Python threads did with
-/// AppHelper.callAfter. Scans stay on the main thread, as in the Python app:
-/// they read only what's new since the last one.
+/// AppKit and live state stay on the main actor. Scans, disk writes and
+/// network work use independent snapshots on background queues.
 ///
 /// The other areas live in extensions: Accounts (provider keys and account
 /// numbers, Claude's percentages), Leaderboard, Updates, Alerts.
@@ -118,20 +115,9 @@ final class AppController {
         notifier.requestPermission()
         Appearance.apply(state.string("appearance") ?? PanelSpeeds.defaultAppearance)
 
-        // Backfill must run before the first scan: it re-reads each file only
-        // up to the offsets saved by the previous run.
-        attempt("backfill daily totals") { try TokenMath.backfillDaily(&state) }
-        attempt("backfill limits") { try TokenMath.backfillLimits(&state) }
-        attempt("backfill efforts") { try TokenMath.backfillEfforts(&state) }
-        attempt("backfill hourly totals") { try TokenMath.backfillTodayHours(&state) }
-        scan()
-        Subscriptions.refresh(&state)
         save()
-        // The first launch after an update re-reads the logs; hand what that
-        // used back to the system instead of keeping it as a footprint.
-        malloc_zone_pressure_relief(nil, 0)
-        fetchAccounts()
-        fetchClaudeUsage()
+        refreshSubscriptions()
+        scan()
         if state.removeValue(forKey: "updated_to") != nil {
             save()
             notifier.send("Updated to \(Version.version). Your settings are unchanged.")
@@ -139,17 +125,17 @@ final class AppController {
 
         panel.animationSeconds = PanelSpeeds.animationSeconds(state.string("panel_animation"))
         panel.attach(statusItem)
-        panel.onWillShow = { [weak self] in
-            self?.refreshSubscriptions()
-            self?.openRows = [:]
-            self?.projectsExpanded = false  // Projects opens short each time
-            self?.closeRangePage()
-            // Usually nothing is left to draw: `prewarmPanel` did it while the
-            // panel was closed. No scan here either: the Live tab scans when it
-            // is picked, and a scan competes with this draw for the CPU.
-            self?.renderPanel()
+        panel.onDidShow = { [weak self] in
+            guard let self else { return }
+            self.openRows = [:]
+            self.projectsExpanded = false
+            self.closeRangePage()
+            // Show the prepared Home view immediately. Refresh time labels
+            // and reset expanded rows after AppKit has presented the panel.
+            DispatchQueue.main.async { [weak self] in
+                onMain { if self?.panel.isShown == true { self?.renderPanel() } }
+            }
         }
-        panel.onHover = { [weak self] in onMain { self?.prewarmPanelOnHover() } }
         renderPanel()
         updateTitle()
         // Opening the app again (e.g. from Finder) asks this copy to show its panel.
@@ -168,29 +154,54 @@ final class AppController {
 
     // MARK: - Scanning
 
-    /// Read new usage from every tool being tracked.
-    func scan(detected: [String]? = nil) {
-        let tools = Providers.toolsToScan(state, detected: detected ?? Tools.detectTools())
-        autoreleasepool {
-            attempt("scan") { try Tools.scanTools(&state, enabled: tools) }
-        }
-        // Hand the pages the scan's parsing freed back to the system, so
-        // they stop counting toward the app's memory.
-        malloc_zone_pressure_relief(nil, 0)
+    private var scanning = false
+    private var scanPending = false
+    private var cachedView: Tools.View?
+    private var detectedTools = Tools.detectTools()
+
+    func invalidateUsage() {
+        cachedView = nil
+        if scanning { scanPending = true }
     }
 
-    /// The scan timer's tick.
-    func refresh() {
-        // Reading new log lines takes a moment, and a frame that waits for it
-        // shows as lag: let the panel finish unfolding first.
-        if panel.isAnimating {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                onMain { self?.refresh() }
+    private func currentView() -> Tools.View {
+        if let cachedView { return cachedView }
+        let view = AppState.currentView(state, detected: detectedTools)
+        cachedView = view
+        return view
+    }
+
+    /// A settings change or a fetched opencode catalog invalidates an
+    /// in-flight scan. Coalesce those changes into one fresh snapshot.
+    func scan() {
+        guard !scanning else { scanPending = true; return }
+        scanning = true
+        let input = UncheckedBox(state)
+        inBackground({
+            let result = autoreleasepool { UsageScan(state: input.value) }
+            malloc_zone_pressure_relief(nil, 0)
+            return result
+        }, then: { [weak self] result in
+            guard let self else { return }
+            self.scanning = false
+            guard !self.scanPending, result.apply(to: &self.state) else {
+                self.scanPending = false
+                self.scan()
+                return
             }
-            return
-        }
-        scan()
-        Subscriptions.refresh(&state)
+            self.detectedTools = result.detected
+            self.cachedView = result.matchesSelection(self.state) ? result.view : nil
+            result.errors.forEach { self.log($0) }
+            self.finishScan()
+        })
+    }
+
+    func refresh() {
+        // A slow disk must not cause an endless queue of timer ticks.
+        if !scanning { scan() }
+    }
+
+    private func finishScan() {
         save()
         checkAlerts()
         fetchAccounts()
@@ -228,11 +239,6 @@ final class AppController {
         renderPanel()
     }
 
-    /// The pointer reached the menu bar icon: a click is probably coming.
-    private func prewarmPanelOnHover() {
-        prewarmPanel(minimumGap: 2)
-    }
-
     private func startTimer(seconds: Int) {
         timer?.invalidate()
         let timer = Timer(timeInterval: TimeInterval(seconds), repeats: true) { [weak self] _ in
@@ -251,10 +257,25 @@ final class AppController {
         subscriptionTimer = timer
     }
 
+    private var readingSubscriptions = false
+
     private func refreshSubscriptions() {
-        guard Subscriptions.refresh(&state) else { return }
-        save()
-        if panel.isShown { renderPanel() }
+        guard !readingSubscriptions else { return }
+        readingSubscriptions = true
+        let input = UncheckedBox(state)
+        inBackground({
+            var copy = input.value
+            return Subscriptions.refresh(&copy) ? copy.object("subscriptions") : nil
+        }, then: { [weak self] subscriptions in
+            guard let self else { return }
+            self.readingSubscriptions = false
+            guard AppState.strings(self.state["enabled_tools"]) == AppState.strings(input.value["enabled_tools"])
+            else { self.refreshSubscriptions(); return }
+            guard let subscriptions else { return }
+            self.state["subscriptions"] = subscriptions
+            self.save()
+            if self.panel.isShown { self.renderPanel() }
+        })
     }
 
     func setScanInterval(_ seconds: Int) {
@@ -266,9 +287,20 @@ final class AppController {
 
     // MARK: - Saving
 
+    private let writes = DispatchQueue(label: "com.raymondtian.claudetracker.state", qos: .utility)
+
     func save() {
-        attempt("save \(files.state.path)") { try TokenMath.saveState(state, files.state) }
+        let snapshot = UncheckedBox(state)
+        let url = files.state
+        writes.async {
+            autoreleasepool {
+                do { try TokenMath.saveState(snapshot.value, url) }
+                catch { FileHandle.standardError.write(Data("Couldn't save \(url.path): \(error)\n".utf8)) }
+            }
+        }
     }
+
+    func flushWrites() { writes.sync {} }
 
     /// Runs `body`, logging (to ~/Library/Logs/ClaudeTracker/agent.err.log) instead of stopping on an error.
     func attempt(_ what: String, _ body: () throws -> Void) {
@@ -286,16 +318,18 @@ final class AppController {
     // MARK: - Drawing
 
     func updateTitle() {
-        let view = AppState.currentView(state, detected: Tools.detectTools())
-        let count = AppState.menuBarCount(view, titleMode: state.string("title_mode"), today: Day.today())
-        let image = view.key != "all" ? ToolIcons.menuBarImage(view.key) : nil
-        let (title, showIcon) = AppState.menuBarLabel(view.key, count, hasIcon: image != nil)
+        let view = currentView()
+        let display = MenuBarModel.display(view, state: state, today: Day.today())
+        let image = display.icon != "all" ? ToolIcons.menuBarImage(display.icon) : nil
+        let (title, showIcon) = AppState.menuBarLabel(display.icon, display.count, hasIcon: image != nil)
         guard let button = statusItem.button else { return }
         // At the size picked in Settings, with even-width digits so the item
         // doesn't jiggle as the count changes.
         let size = CGFloat(state.int("menu_bar_font_size") ?? PanelModel.defaultMenuBarFontSize)
         let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
-        button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font])
+        button.toolTip = display.model
+        let label = NSAttributedString(string: title, attributes: [.font: font])
+        if !button.attributedTitle.isEqual(to: label) { button.attributedTitle = label }
         button.image = showIcon ? image : nil
         button.imagePosition = .imageLeft
     }
@@ -315,10 +349,11 @@ final class AppController {
             }
             return
         }
-        let detected = Tools.detectTools()
-        let view = AppState.currentView(state, detected: detected)
+        let detected = detectedTools
+        let view = currentView()
         let enabled = AppState.strings(state["enabled_tools"])
-        let friends = Leaderboard.sortedFriends(loadFriends(), by: state.string("leaderboard_view") ?? "total")
+        let showBoard = AppState.showsLeaderboard(view.key, state: state)
+        let friends = showBoard ? Leaderboard.sortedFriends(loadFriends(), by: state.string("leaderboard_view") ?? "total") : []
         // The saved search result, never a new search: that takes over half a
         // second, and every click draws. Another tool's? Search again.
         let tools = AppState.sessionTools(view.key, enabled: enabled)
@@ -331,7 +366,7 @@ final class AppController {
         liveView = drawnLive
         let result = PanelModel.buildPanelResult(
             view, state: state, sessions: [], friends: friends,
-            showLeaderboard: AppState.showsLeaderboard(view.key, state: state),
+            showLeaderboard: showBoard,
             projectsExpanded: projectsExpanded, plugins: nil, rangeOpen: rangeOpen,
             context: PanelContext(open: openRows, measure: TextMeasures.live),
             live: drawnLive)
@@ -426,7 +461,7 @@ final class AppController {
     /// thread (one at a time; one asked for during another runs right after
     /// it). When it ends, `liveScanned` draws the result.
     func searchLive() {
-        let view = AppState.currentView(state, detected: Tools.detectTools())
+        let view = currentView()
         registry.withPlugins = AppState.showsPlugins(view.key, enabled: AppState.strings(state["enabled_tools"]))
         registry.refresh()
     }
@@ -555,6 +590,15 @@ final class AppController {
             if let url = URL(string: Version.repoURL) {
                 NSWorkspace.shared.open(url)
             }
+        case .menuBarModel(let index):
+            let view = currentView()
+            let models = MenuBarModel.choices(view)
+            guard index <= models.count else { return }
+            var pins = state.object("menu_bar_models") ?? [:]
+            pins[view.key] = index == 0 ? nil : models[index - 1]
+            state["menu_bar_models"] = pins
+            save()
+            updateTitle()
         case .selectTool(let index):
             // The list the dropdown was drawn from: worked out again, a scan in
             // between could shift the entries under the click.
@@ -571,7 +615,6 @@ final class AppController {
             case nil: break
             }
         case .pickTool(let key):
-            // Closed first: turning an AI on scans, which holds up the window.
             trackingWindow.close()
             let detected = Tools.detectTools()
             // An AI that's off is turned on first, as its Settings switch would.
@@ -607,6 +650,8 @@ final class AppController {
 
     func finishWelcome() {
         AppState.finishWelcome(&state, chosen: welcomeChoice)
+        cachedView = nil
+        refreshSubscriptions()
         scan()
         save()
         updateTitle()
@@ -615,6 +660,7 @@ final class AppController {
     /// Track `key` (a key of `PanelModel.viewChoices`).
     private func selectView(_ key: String) {
         state["selected_tool"] = key
+        cachedView = nil
         save()
         updateTitle()
         searchLive()  // the new view may show plugins the last scan didn't work out
@@ -622,15 +668,16 @@ final class AppController {
 
     func setToolEnabled(_ key: String, _ on: Bool) {
         AppState.setToolEnabled(&state, key, on)
-        if on {
-            attempt("scan \(key)") { try Tools.scanTools(&state, enabled: [key]) }
-        }
+        invalidateUsage()
+        refreshSubscriptions()
+        if on { scan() }
         save()
         updateTitle()
     }
 
     func setProviderEnabled(_ key: String, _ on: Bool) {
         AppState.setProviderEnabled(&state, key, on)
+        invalidateUsage()
         if on {
             scan()  // a provider's models may be in tools not enabled yet
             fetchAccounts()

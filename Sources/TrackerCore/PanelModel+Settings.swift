@@ -68,8 +68,12 @@ extension PanelModel {
         let enabled = strings(state["enabled_tools"])
         var choices = [(key: String, name: String)]()
         for tool in Tools.tools where enabled.contains(tool.key) {
+            if detected.contains(tool.key) {
+                choices.append(tool)
+                continue
+            }
             let view = Tools.toolView(state, tool.key)
-            if detected.contains(tool.key) || !view.daily.isEmpty || view.grandTotal != 0 {
+            if !view.daily.isEmpty || view.grandTotal != 0 {
                 choices.append(tool)
             }
         }
