@@ -197,11 +197,14 @@ public enum TokenMath {
     /// without touching grand_total, since their tokens were already counted
     /// while they existed.
     public static func refreshGrandTotal(_ state: inout JSONObject,
-                                         projectsDir: URL = claudeProjectsDir) throws {
+                                         projectsDir: URL = claudeProjectsDir,
+                                         additionalDirs: [URL] = []) throws {
         var offsets = state.object("file_offsets") ?? [:]
         var daily = state.object("daily") ?? [:]
         var limitHits = state.object("claude_limit_hits") ?? [:]
-        let currentFiles = Set(jsonlFiles(in: projectsDir))
+        // Prune offsets only after collecting every account's files.
+        let primary = Set(jsonlFiles(in: projectsDir))
+        let currentFiles = primary.union(additionalDirs.flatMap { jsonlFiles(in: $0) })
 
         for trackedPath in offsets.keys where !currentFiles.contains(trackedPath) {
             offsets[trackedPath] = nil
@@ -218,7 +221,7 @@ public enum TokenMath {
         for path in currentFiles {
             let offset = offsets.int(path) ?? 0
             let (tokens, newOffset) = try sumUsageSince(path, offset: offset) { entry in
-                noteLimit(entry, &limitHits)
+                if primary.contains(path) { noteLimit(entry, &limitHits) }
                 UsageStats.recordEntry(&daily, entry)
             }
             grandTotal += tokens

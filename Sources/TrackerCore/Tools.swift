@@ -18,6 +18,8 @@ public enum Tools {
     public static let defaultPaths: [String: URL] = [
         "claude_code": TokenMath.claudeProjectsDir,
         "codex": CodexSource.codexSessionsDir,
+        "mesh_accounts": URL(fileURLWithPath: UsageStats.homeDirectory)
+            .appendingPathComponent("Library/Application Support/tokencount/accounts"),
         "opencode": OpencodeSource.opencodeDB,
         "gemini_cli": GeminiSource.geminiDir,
     ]
@@ -47,11 +49,32 @@ public enum Tools {
         }
     }
 
+    /// Mesh Router gives each extra CLI account its own home. Follow only
+    /// real UUID directories and their log folders, never linked default homes.
+    private static func meshLogs(_ root: URL?) -> [String: [URL]] {
+        let fm = FileManager.default
+        func directory(_ url: URL) -> Bool {
+            (try? fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeDirectory
+        }
+        guard let root, directory(root),
+              let accounts = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        else { return [:] }
+        var logs = [String: [URL]]()
+        for account in accounts where UUID(uuidString: account.lastPathComponent) != nil && directory(account) {
+            for (key, name) in [("claude_code", "projects"), ("codex", "sessions")] {
+                let folder = account.appendingPathComponent(name)
+                if directory(folder) { logs[key, default: []].append(folder) }
+            }
+        }
+        return logs
+    }
+
     /// Keys of the tools whose data exists on this Mac, in `tools` order.
     public static func detectTools(paths: [String: URL] = defaultPaths) -> [String] {
         let paths = paths.isEmpty ? defaultPaths : paths
+        let mesh = meshLogs(paths["mesh_accounts"])
         return tools.map(\.key).filter { key in
-            paths[key].map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            mesh[key] != nil || (paths[key].map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
         }
     }
 
@@ -62,12 +85,13 @@ public enum Tools {
         var sources = state.object("sources") ?? [:]
         state["sources"] = sources
         defer { state["sources"] = sources }
+        let mesh = meshLogs(paths["mesh_accounts"])
         if enabled.contains("claude_code"), let dir = paths["claude_code"] {
-            try TokenMath.refreshGrandTotal(&state, projectsDir: dir)
+            try TokenMath.refreshGrandTotal(&state, projectsDir: dir, additionalDirs: mesh["claude_code"] ?? [])
         }
         if enabled.contains("codex"), let dir = paths["codex"] {
             var source = sources.object("codex") ?? [:]
-            CodexSource.scanCodex(&source, sessionsDir: dir)
+            CodexSource.scanCodex(&source, sessionsDir: dir, additionalDirs: mesh["codex"] ?? [])
             sources["codex"] = source
         }
         if enabled.contains("opencode"), let db = paths["opencode"] {
