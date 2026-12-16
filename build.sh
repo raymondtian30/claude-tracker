@@ -115,8 +115,19 @@ cd "$PROJECT_DIR"
 if [ -d .build ] && [ "$(cat .build/.built-in 2>/dev/null)" != "$PROJECT_DIR" ]; then
     rm -rf .build
 fi
-swift build -c release --product "$PRODUCT" >&2 || fail "Compiling Claude Tracker failed (see above)."
-BIN_DIR="$(swift build -c release --show-bin-path)"
+# Some Swift 6.4 Command Line Tools ship the macOS 27 SDK without
+# SwiftUIMacros. Only use the older SDK when this specific probe fails.
+BUILD_ARGS=(-c release)
+PREVIOUS_SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
+if [ "$SWIFT_VERSION" = "6.4" ] && [ -d "$PREVIOUS_SDK" ]; then
+    if ! PROBE="$(printf 'import SwiftUI\nstruct Probe { @State var active = false }\n' | swiftc -typecheck - 2>&1)" &&
+       [[ "$PROBE" == *"plugin for module 'SwiftUIMacros' not found"* ]]; then
+        echo "SwiftUI macros unavailable in the default SDK. Using the installed macOS 26 SDK." >&2
+        BUILD_ARGS+=(--sdk "$PREVIOUS_SDK" --build-system native)
+    fi
+fi
+swift build "${BUILD_ARGS[@]}" --product "$PRODUCT" >&2 || fail "Compiling Claude Tracker failed (see above)."
+BIN_DIR="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)"
 BINARY="$BIN_DIR/$PRODUCT"
 [ -x "$BINARY" ] || fail "The compiler didn't produce $BINARY."
 mkdir -p .build && printf '%s\n' "$PROJECT_DIR" > .build/.built-in
