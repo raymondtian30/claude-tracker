@@ -160,6 +160,7 @@ extension AppState {
         let selected = state.string("selected_tool") ?? ""
         // Fall back to the first tool, not "All AIs", as before it existed.
         let key = choices.contains(selected) ? selected : firstSingle
+        if key == MeshRouter.key { return MeshRouter.view(state) }
         if key == "all" {
             return Tools.combinedView(state, enabled: enabled)
         }
@@ -172,7 +173,7 @@ extension AppState {
     /// The tools whose running sessions the Live tab lists for `viewKey`:
     /// none for a provider (a session can't be tied to one).
     public static func sessionTools(_ viewKey: String, enabled: [String]) -> [String] {
-        if Providers.providerNames[viewKey] != nil {
+        if viewKey == MeshRouter.key || Providers.providerNames[viewKey] != nil {
             return []
         }
         return viewKey == "all" ? enabled : [viewKey]

@@ -18,6 +18,8 @@ public enum Tools {
     public static let defaultPaths: [String: URL] = [
         "claude_code": TokenMath.claudeProjectsDir,
         "codex": CodexSource.codexSessionsDir,
+        "mesh_events": URL(fileURLWithPath: UsageStats.homeDirectory)
+            .appendingPathComponent("Library/Application Support/tokencount/events"),
         "mesh_accounts": URL(fileURLWithPath: UsageStats.homeDirectory)
             .appendingPathComponent("Library/Application Support/tokencount/accounts"),
         "opencode": OpencodeSource.opencodeDB,
@@ -104,6 +106,7 @@ public enum Tools {
             GeminiSource.scanGemini(&source, geminiDir: dir)
             sources["gemini_cli"] = source
         }
+        try MeshRouter.scan(&sources, claude: state, enabled: enabled, paths: paths, logs: mesh)
     }
 
     public static func toolView(_ state: JSONObject, _ key: String) -> View {
