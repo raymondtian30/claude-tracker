@@ -329,6 +329,15 @@ extension PanelModel {
                 .switch(label: "Show effort", isOn: showEffort, action: "show_effort"),
             ]), at: 0)
         }
+        let models = MenuBarModel.choices(d.view)
+        if !models.isEmpty {
+            let pin = MenuBarModel.selection(d.state, view: d.view)
+            let selected = pin.flatMap { models.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+            cards.insert(Card(title: nil, items: [
+                .popup(label: "Menu bar", options: ["All models"] + models,
+                       selected: selected, action: "menu_bar_model"),
+            ]), at: hasEfforts ? 1 : 0)
+        }
         return Tab(key: "models", title: "Models", short: "Models", icon: "brain", cards: cards)
     }
 

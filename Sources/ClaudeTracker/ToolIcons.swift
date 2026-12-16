@@ -33,6 +33,16 @@ enum ToolIcons {
     }
 
     private static func findImage(_ tool: String, size: CGFloat) -> NSImage? {
+        // Provider names represent the publisher across tools. Prefer its
+        // bundled mark even when a different client is installed locally.
+        if Providers.providerNames[tool] != nil,
+           let url = Bundle.main.url(forResource: tool, withExtension: tool == "writer" ? "png" : "svg",
+                                     subdirectory: "Providers"),
+           let logo = NSImage(contentsOf: url) {
+            logo.size = NSSize(width: size, height: size)
+            logo.isTemplate = url.pathExtension == "svg"
+            return logo
+        }
         let workspace = NSWorkspace.shared
         let source = ToolIconSource.iconSource(
             tool,

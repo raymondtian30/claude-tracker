@@ -4,7 +4,7 @@ import Foundation
 /// can be tested. The app's ToolIcons turns what's found here into images.
 ///
 /// Icons are taken at runtime from the tool's own app or editor extension
-/// already installed on this Mac; no logo files ship with Claude Tracker. If
+/// already installed on this Mac. Provider views prefer bundled logos. If
 /// a tool's icon can't be found, the menu bar keeps the coin; a provider
 /// without one gets a drawn monogram instead, so it can still be told apart.
 public enum ToolIconSource {

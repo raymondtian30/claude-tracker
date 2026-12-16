@@ -1,0 +1,9 @@
+Provider trademarks belong to their respective owners. These icons identify the selected provider.
+
+SVGs from @lobehub/icons-static-svg 1.107.0 (MIT, see LICENSE.txt)
+https://github.com/lobehub/lobe-icons
+Template icons use a 24-unit size and black fill. Arc commands are converted to curves for CoreSVG. Filenames match the tracker provider keys.
+Renamed assets: ai2 to allenai, aws to amazon, lg to lgai, nousresearch to nous, xiaomimimo to xiaomi.
+
+Writer favicon from Writer
+https://writer.com/wp-content/uploads/2021/08/writer-w-logo-1.png?w=192

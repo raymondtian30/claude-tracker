@@ -359,6 +359,10 @@ public struct TabViewCache<View> {
         return view
     }
 
+    public mutating func remove(_ key: String) {
+        views[key] = nil
+    }
+
     /// Forget every view (a render with new data).
     public mutating func removeAll() {
         views = [:]

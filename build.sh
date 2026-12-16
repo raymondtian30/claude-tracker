@@ -138,6 +138,8 @@ cp "$BINARY" "$NEW_BUNDLE/Contents/MacOS/$EXECUTABLE_NAME"
 chmod 755 "$NEW_BUNDLE/Contents/MacOS/$EXECUTABLE_NAME"
 cp "$PROJECT_DIR/Resources/$ICON_NAME.icns" "$NEW_BUNDLE/Contents/Resources/$ICON_NAME.icns"
 
+cp -R "$PROJECT_DIR/Resources/Providers" "$NEW_BUNDLE/Contents/Resources/"
+
 PLIST="$NEW_BUNDLE/Contents/Info.plist"
 plutil -create xml1 "$PLIST"
 set_string() { plutil -insert "$1" -string "$2" "$PLIST"; }
