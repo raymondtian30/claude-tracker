@@ -56,9 +56,9 @@ final class PanelController: NSObject {
     var animationTimer: AnyObject?
 
     var selected: String { selection.selected }
-    /// Called just before the panel opens, so the app can draw fresh data
-    /// then instead of on every scan while nobody's looking.
-    var onWillShow: (() -> Void)?
+    /// Refresh the prepared contents only after a successful presentation,
+    /// including when AppKit needed another attempt to show the popover.
+    var onDidShow: (() -> Void)?
 
     init(onAction: @escaping ActionHandler, onTabChange: ((String) -> Void)? = nil,
          selectedTab: String = "overview") {
@@ -116,7 +116,6 @@ final class PanelController: NSObject {
         if popover.isShown {
             close(animated: true)
         } else {
-            onWillShow?()
             show(retriesLeft: 3)
         }
     }
@@ -124,7 +123,6 @@ final class PanelController: NSObject {
     /// Open the panel if it isn't already open.
     func show() {
         if button != nil && !popover.isShown {
-            onWillShow?()
             show(retriesLeft: 3)
         }
     }
@@ -149,6 +147,7 @@ final class PanelController: NSObject {
         if popover.isShown {
             followSpaces(root.window)
             startMonitors()
+            onDidShow?()
             if animationSeconds > 0 {
                 animate(unfolding: true)
             }

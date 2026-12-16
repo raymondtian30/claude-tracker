@@ -125,7 +125,7 @@ final class AppController {
 
         panel.animationSeconds = PanelSpeeds.animationSeconds(state.string("panel_animation"))
         panel.attach(statusItem)
-        panel.onWillShow = { [weak self] in
+        panel.onDidShow = { [weak self] in
             guard let self else { return }
             self.openRows = [:]
             self.projectsExpanded = false
