@@ -412,3 +412,46 @@ private func addSessionTotals(_ path: URL, _ sessionId: String, model: String, c
     OpencodeSource.scanBYOK(&source, dbPath: path, daily: daily)
     #expect(name() == "New")
 }
+
+// MARK: - Skipping an unchanged database
+
+@Test func unchangedDatabaseIsNotOpenedAgain() throws {
+    let tmp = TempDir()
+    let path = tmp.url("o.db")
+    makeDB(path, [message(input: 10)])
+    var state = JSONObject()
+    OpencodeSource.scanOpencode(&state, dbPath: path)
+    #expect(OpencodeSource.opencodeTotal(state) == 10)
+
+    // Unreadable now (its times are unchanged): opening it would fail.
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: path.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path.path) }
+    OpencodeSource.scanOpencode(&state, dbPath: path)
+    #expect(JSON.isNull(state["error"]))
+    #expect(OpencodeSource.opencodeTotal(state) == 10)
+}
+
+@Test func newMessagesAreReadAfterASkip() {
+    let tmp = TempDir()
+    let path = tmp.url("o.db")
+    makeDB(path, [message(input: 10)])
+    var state = JSONObject()
+    OpencodeSource.scanOpencode(&state, dbPath: path)
+    OpencodeSource.scanOpencode(&state, dbPath: path)
+    let db = TestDB(path)
+    db.exec("insert into session_message values ('m9', 's1', 'message', 9, 0, 0, \(literal(jsonText(message(input: 5)))))")
+    db.close()
+    OpencodeSource.scanOpencode(&state, dbPath: path)
+    #expect(OpencodeSource.opencodeTotal(state) == 15)
+}
+
+@Test func anotherStateReadsTheSameDatabase() {
+    let tmp = TempDir()
+    let path = tmp.url("o.db")
+    makeDB(path, [message(input: 10)])
+    var first = JSONObject()
+    OpencodeSource.scanOpencode(&first, dbPath: path)
+    var second = JSONObject()
+    OpencodeSource.scanOpencode(&second, dbPath: path)
+    #expect(OpencodeSource.opencodeTotal(second) == 10)
+}

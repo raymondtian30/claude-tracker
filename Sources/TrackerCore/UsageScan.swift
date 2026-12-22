@@ -11,6 +11,10 @@ public struct UsageScan {
     public let errors: [String]
     public let detected: [String]
     public let view: Tools.View
+    /// Whether the scan changed any of the fields it owns. Most scans find
+    /// nothing new; those leave the live state alone, so nothing is saved
+    /// or drawn again for them.
+    public let changed: Bool
 
     public init(state: JSONObject, paths: [String: URL] = Tools.defaultPaths) {
         var next = state
@@ -27,6 +31,7 @@ public struct UsageScan {
         let tools = Providers.toolsToScan(next, detected: found)
         attempt("scan") { try Tools.scanTools(&next, enabled: tools, paths: paths) }
         snapshot = next
+        changed = Self.fields.contains { key in !Self.same(state[key], next[key]) }
         errors = failures
         detected = found
         view = AppState.currentView(next, detected: found)
@@ -37,8 +42,19 @@ public struct UsageScan {
         guard AppState.strings(state["enabled_tools"]) == AppState.strings(snapshot["enabled_tools"]),
               AppState.strings(state["enabled_providers"]) == AppState.strings(snapshot["enabled_providers"])
         else { return false }
-        for key in Self.fields { state[key] = snapshot[key] }
+        if changed {
+            for key in Self.fields { state[key] = snapshot[key] }
+        }
         return true
+    }
+
+    /// Equal JSON values (1 and 1.0 count as equal, as in Python).
+    static func same(_ a: Any?, _ b: Any?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case let (a?, b?): return (a as AnyObject).isEqual(b as AnyObject)
+        default: return false
+        }
     }
 
     public func matchesSelection(_ state: JSONObject) -> Bool {

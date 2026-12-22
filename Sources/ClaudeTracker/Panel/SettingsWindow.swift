@@ -108,4 +108,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     }
 
     var isShown: Bool { window.isVisible }
+
+    /// On screen or in the Dock: back from the Dock it shows what was
+    /// last rendered.
+    var isOpen: Bool { window.isVisible || window.isMiniaturized }
 }
