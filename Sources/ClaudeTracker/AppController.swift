@@ -13,12 +13,7 @@ import TrackerCore
 @MainActor
 final class AppController {
     let files: AppState.Files
-    var state: JSONObject = [:] {
-        didSet { stateVersion &+= 1 }
-    }
-    /// Goes up with every change to `state`, so a draw can tell whether
-    /// anything it shows changed since the last one.
-    private(set) var stateVersion = 0
+    var state: JSONObject = [:]
     /// Whether the first alert pass of this run has happened (memory only).
     var alertsSeeded = false
 
@@ -250,11 +245,16 @@ final class AppController {
         checkAlerts()
         fetchAccounts()
         fetchClaudeUsage()
-        updateTitle()
+        // Today's count only changes with news, or when the day does.
+        if changed || ProcessInfo.processInfo.systemUptime - lastTitleUpdate > Self.labelSeconds {
+            updateTitle()
+        }
         runDailyLeaderboardSync()
         // The sessions are searched for in the background and drawn when found.
         if panel.isShown || settingsWindow.isShown || trackingWindow.isShown {
-            renderPanel()
+            // A scan that found nothing new redraws only to move the time
+            // labels on, once a minute.
+            if changed || drawnAge > Self.labelSeconds { renderPanel() }
             searchLive()
         } else {
             prewarmPanel(minimumGap: Self.prewarmGap)
@@ -265,38 +265,30 @@ final class AppController {
     static let prewarmGap = 30.0
     private var lastPrewarm = 0.0
 
-    /// How old a drawing may be for an opening to show it without drawing
-    /// again. Time labels ("resets in 2h 5m") count minutes. Longer while
-    /// memory is short, when scans (and the drawing after them) are rarer and
-    /// a draw at the click costs the most; the next scan corrects the labels.
-    static let preparedViewSeconds = 60.0
-    static let pressuredPreparedViewSeconds = 180.0
+    /// Time labels ("resets in 2h 5m") count minutes: a drawing younger
+    /// than this needs no redraw just for them.
+    static let labelSeconds = 60.0
+    /// How old the closed panel's drawing may be for an opening to show it
+    /// as it is. The closed panel is drawn after each scan (at most every
+    /// `prewarmGap`), and the first scan with news after the opening draws
+    /// it again. Drawing during the opening is what made it slow: it reads
+    /// all of the state and every view, which takes seconds once macOS has
+    /// moved them out to disk.
+    static let preparedViewSeconds = 120.0
 
-    /// What the last finished draw was made from.
-    private struct Drawn: Equatable {
-        var state: Int
-        var live: Int
-        var detected: [String]
-        /// No row open, Projects not expanded, no Custom range page: how an
-        /// opening starts.
-        var reset: Bool
-    }
-    private var lastDrawn: (at: Double, inputs: Drawn)?
-    /// Goes up when a scan for open sessions finds something new.
-    private var liveVersion = 0
+    /// The last finished draw: when, and whether it was drawn the way an
+    /// opening starts (no row open, Projects not expanded, no Custom range
+    /// page) for the AIs found then.
+    private var lastDrawn: (at: Double, reset: Bool, detected: [String])?
 
-    private var drawInputs: Drawn {
-        Drawn(state: stateVersion, live: liveVersion, detected: detectedTools,
-              reset: openRows.isEmpty && !projectsExpanded && !rangeOpen)
+    private var drawnAge: Double {
+        lastDrawn.map { ProcessInfo.processInfo.systemUptime - $0.at } ?? .infinity
     }
 
-    /// Whether an opening has to draw again: the last draw is old, was made
-    /// from other data, or has a row open.
+    /// Whether an opening has to draw again.
     private func preparedViewIsStale() -> Bool {
         guard let lastDrawn else { return true }
-        let age = ProcessInfo.processInfo.systemUptime - lastDrawn.at
-        let limit = memoryPressured ? Self.pressuredPreparedViewSeconds : Self.preparedViewSeconds
-        return age > limit || !lastDrawn.inputs.reset || lastDrawn.inputs != drawInputs
+        return drawnAge > Self.preparedViewSeconds || !lastDrawn.reset || lastDrawn.detected != detectedTools
     }
 
     /// Draws the closed panel's Home tab now, so that opening it has next to
@@ -436,7 +428,11 @@ final class AppController {
 
     // MARK: - Drawing
 
+    /// When `updateTitle` last ran (system uptime).
+    private var lastTitleUpdate = -Double.infinity
+
     func updateTitle() {
+        lastTitleUpdate = ProcessInfo.processInfo.systemUptime
         let view = currentView()
         let display = MenuBarModel.display(view, state: state, today: Day.today())
         let image = display.icon != "all" ? ToolIcons.menuBarImage(display.icon) : nil
@@ -524,7 +520,8 @@ final class AppController {
         }
         windowFitIDs = windowIDs
         OpenRows.prune(&windowOpenRows, present: windowIDs)
-        lastDrawn = (ProcessInfo.processInfo.systemUptime, drawInputs)
+        lastDrawn = (ProcessInfo.processInfo.systemUptime,
+                     openRows.isEmpty && !projectsExpanded && !rangeOpen, detected)
     }
 
     /// The "Read more" ids the Settings window last drew.
@@ -603,7 +600,6 @@ final class AppController {
     /// when nothing else changed; any other tab is drawn only if the scan
     /// found something new.
     private func liveScanned(changed: Bool) {
-        if changed { liveVersion &+= 1 }
         let liveShown = panel.isShown && panel.selected == "sessions"
         if (changed && (panel.isShown || settingsWindow.isShown || trackingWindow.isShown)) || liveShown {
             renderPanel()

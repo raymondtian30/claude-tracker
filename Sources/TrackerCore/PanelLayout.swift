@@ -363,6 +363,11 @@ public struct TabViewCache<View> {
         views[key] = nil
     }
 
+    /// Whether `view` is the one kept for `key`.
+    public func contains(_ key: String, _ view: View) -> Bool where View: AnyObject {
+        views[key] === view
+    }
+
     /// Forget every view (a render with new data).
     public mutating func removeAll() {
         views = [:]

@@ -298,11 +298,20 @@ final class PanelController: NSObject {
         }
         // A changed Live age or limit on a hidden tab must not destroy
         // the visible SwiftUI hierarchy, its scroll position or an open menu.
+        // A change on the visible tab updates its views in place: SwiftUI then
+        // redraws only what differs. Building every view anew made each draw
+        // touch all of the panel's memory, which takes seconds once macOS has
+        // moved it out to disk.
         if self.welcome == nil, welcome == nil, self.footer == footer,
            self.subtitle == subtitle, self.logo === logo, toolPicker == picker,
-           canKeepVisibleTab(tabs) {
+           sameTabBar(tabs) {
             for (old, new) in zip(self.tabs, tabs) where old != new {
-                tabViews.remove(old.key)
+                if new.key == selection.selected, let shown = shownTabView as? NSHostingView<TabContentView>,
+                   tabViews.contains(new.key, shown) {
+                    update(shown, to: new)
+                } else {
+                    tabViews.remove(old.key)
+                }
             }
             self.tabs = tabs
             return
@@ -317,14 +326,24 @@ final class PanelController: NSObject {
         draw()
     }
 
-    private func canKeepVisibleTab(_ next: [Tab]) -> Bool {
+    /// Whether `next` has the same tabs in the bar (only their contents differ).
+    private func sameTabBar(_ next: [Tab]) -> Bool {
         guard !tabs.isEmpty, tabs.count == next.count else { return false }
         for (old, new) in zip(tabs, next) {
             guard old.key == new.key, old.icon == new.icon, old.short == new.short,
                   old.title == new.title else { return false }
-            if old.key == selection.selected && old != new { return false }
         }
         return true
+    }
+
+    /// Shows `tab` in the visible tab's existing views.
+    private func update(_ view: NSHostingView<TabContentView>, to tab: Tab) {
+        view.rootView = TabContentView(tab: tab, footer: footer, onAction: onAction)
+        let height = PanelLayout.tabContentHeight(tab)
+        if view.frame.height != height {
+            view.setFrameSize(NSSize(width: PanelLayout.width, height: height))
+            setHeight(contentTop + height + PanelLayout.pad)
+        }
     }
 
     /// Draw everything from scratch (new data).
