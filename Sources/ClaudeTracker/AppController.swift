@@ -95,6 +95,11 @@ final class AppController {
     private var showObserver: NSObjectProtocol?
     /// macOS's memory pressure reports (see `ScanPacing`).
     private var memoryPressureSource: DispatchSourceMemoryPressure?
+    /// Logs main-thread stalls, such as a slow opening of the panel.
+    private let watchdog = MainThreadWatchdog { text in
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        FileHandle.standardError.write(Data("\(stamp) \(text)\n".utf8))
+    }
     /// Whether macOS last reported memory as short (warning or critical).
     private(set) var memoryPressured = false
 
