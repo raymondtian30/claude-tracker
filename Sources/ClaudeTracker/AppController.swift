@@ -13,7 +13,12 @@ import TrackerCore
 @MainActor
 final class AppController {
     let files: AppState.Files
-    var state: JSONObject = [:]
+    var state: JSONObject = [:] {
+        didSet { stateVersion &+= 1 }
+    }
+    /// Goes up with every change to `state`, so a draw can tell whether
+    /// anything it shows changed since the last one.
+    private(set) var stateVersion = 0
     /// Whether the first alert pass of this run has happened (memory only).
     var alertsSeeded = false
 
@@ -88,6 +93,10 @@ final class AppController {
     private var timer: Timer?
     private var subscriptionTimer: Timer?
     private var showObserver: NSObjectProtocol?
+    /// macOS's memory pressure reports (see `ScanPacing`).
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
+    /// Whether macOS last reported memory as short (warning or critical).
+    private(set) var memoryPressured = false
 
     init(files: AppState.Files) {
         self.files = files
@@ -131,7 +140,11 @@ final class AppController {
             self.projectsExpanded = false
             self.closeRangePage()
             // Show the prepared Home view immediately. Refresh time labels
-            // and reset expanded rows after AppKit has presented the panel.
+            // and reset expanded rows after AppKit has presented the panel,
+            // unless the prepared view is recent and nothing changed since:
+            // drawing reads all of the state, which is slow when macOS has
+            // moved it out to disk.
+            guard self.preparedViewIsStale() else { return }
             DispatchQueue.main.async { [weak self] in
                 onMain { if self?.panel.isShown == true { self?.renderPanel() } }
             }
@@ -150,12 +163,34 @@ final class AppController {
         }
         startTimer(seconds: state.int("scan_interval_seconds") ?? AppState.refreshSeconds)
         startSubscriptionTimer()
+        watchMemoryPressure()
+    }
+
+    /// Scans less often while memory is short, and hands freed memory back
+    /// to macOS when it asks.
+    private func watchMemoryPressure() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+        source.setEventHandler { [weak self, weak source] in
+            guard let event = source?.data else { return }
+            onMain { self?.memoryPressureChanged(event) }
+        }
+        source.resume()
+        memoryPressureSource = source
+    }
+
+    private func memoryPressureChanged(_ event: DispatchSource.MemoryPressureEvent) {
+        memoryPressured = !event.contains(.normal)
+        if memoryPressured {
+            malloc_zone_pressure_relief(nil, 0)
+        }
     }
 
     // MARK: - Scanning
 
     private var scanning = false
     private var scanPending = false
+    /// When the last scan started (system uptime).
+    private var lastScanStart = -Double.infinity
     private var cachedView: Tools.View?
     private var detectedTools = Tools.detectTools()
 
@@ -176,6 +211,7 @@ final class AppController {
     func scan() {
         guard !scanning else { scanPending = true; return }
         scanning = true
+        lastScanStart = ProcessInfo.processInfo.systemUptime
         let input = UncheckedBox(state)
         inBackground({
             let result = autoreleasepool { UsageScan(state: input.value) }
@@ -189,10 +225,13 @@ final class AppController {
                 self.scan()
                 return
             }
+            // An unchanged scan keeps the view already worked out.
+            if result.changed || self.cachedView == nil || result.detected != self.detectedTools {
+                self.cachedView = result.matchesSelection(self.state) ? result.view : nil
+            }
             self.detectedTools = result.detected
-            self.cachedView = result.matchesSelection(self.state) ? result.view : nil
             result.errors.forEach { self.log($0) }
-            self.finishScan()
+            self.finishScan(changed: result.changed)
         })
     }
 
@@ -201,8 +240,8 @@ final class AppController {
         if !scanning { scan() }
     }
 
-    private func finishScan() {
-        save()
+    private func finishScan(changed: Bool) {
+        if changed { saveAfterScan() }
         checkAlerts()
         fetchAccounts()
         fetchClaudeUsage()
@@ -220,6 +259,40 @@ final class AppController {
     /// How long a closed panel may go without being brought up to date.
     static let prewarmGap = 30.0
     private var lastPrewarm = 0.0
+
+    /// How old a drawing may be for an opening to show it without drawing
+    /// again. Time labels ("resets in 2h 5m") count minutes. Longer while
+    /// memory is short, when scans (and the drawing after them) are rarer and
+    /// a draw at the click costs the most; the next scan corrects the labels.
+    static let preparedViewSeconds = 60.0
+    static let pressuredPreparedViewSeconds = 180.0
+
+    /// What the last finished draw was made from.
+    private struct Drawn: Equatable {
+        var state: Int
+        var live: Int
+        var detected: [String]
+        /// No row open, Projects not expanded, no Custom range page: how an
+        /// opening starts.
+        var reset: Bool
+    }
+    private var lastDrawn: (at: Double, inputs: Drawn)?
+    /// Goes up when a scan for open sessions finds something new.
+    private var liveVersion = 0
+
+    private var drawInputs: Drawn {
+        Drawn(state: stateVersion, live: liveVersion, detected: detectedTools,
+              reset: openRows.isEmpty && !projectsExpanded && !rangeOpen)
+    }
+
+    /// Whether an opening has to draw again: the last draw is old, was made
+    /// from other data, or has a row open.
+    private func preparedViewIsStale() -> Bool {
+        guard let lastDrawn else { return true }
+        let age = ProcessInfo.processInfo.systemUptime - lastDrawn.at
+        let limit = memoryPressured ? Self.pressuredPreparedViewSeconds : Self.preparedViewSeconds
+        return age > limit || !lastDrawn.inputs.reset || lastDrawn.inputs != drawInputs
+    }
 
     /// Draws the closed panel's Home tab now, so that opening it has next to
     /// nothing left to do. Building the views is the expensive part of an
@@ -242,26 +315,43 @@ final class AppController {
     private func startTimer(seconds: Int) {
         timer?.invalidate()
         let timer = Timer(timeInterval: TimeInterval(seconds), repeats: true) { [weak self] _ in
-            onMain { self?.refresh() }
+            onMain { self?.timedScan(interval: Double(seconds)) }
         }
         // The default mode only, as rumps' timers: no scan while a dialog is open.
         RunLoop.main.add(timer, forMode: .default)
         self.timer = timer
     }
 
+    /// A tick of the scan timer: fewer scans while memory is short.
+    private func timedScan(interval: Double) {
+        let since = ProcessInfo.processInfo.systemUptime - lastScanStart
+        if ScanPacing.scanDue(sinceLast: since, interval: interval, pressured: memoryPressured) {
+            refresh()
+        }
+    }
+
     private func startSubscriptionTimer() {
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            onMain { self?.refreshSubscriptions() }
+            onMain { self?.timedSubscriptions() }
         }
         RunLoop.main.add(timer, forMode: .default)
         subscriptionTimer = timer
     }
 
     private var readingSubscriptions = false
+    private var lastSubscriptionRead = -Double.infinity
+
+    private func timedSubscriptions() {
+        let since = ProcessInfo.processInfo.systemUptime - lastSubscriptionRead
+        if ScanPacing.subscriptionsDue(sinceLast: since, pressured: memoryPressured) {
+            refreshSubscriptions()
+        }
+    }
 
     private func refreshSubscriptions() {
         guard !readingSubscriptions else { return }
         readingSubscriptions = true
+        lastSubscriptionRead = ProcessInfo.processInfo.systemUptime
         let input = UncheckedBox(state)
         inBackground({
             var copy = input.value
@@ -287,20 +377,44 @@ final class AppController {
 
     // MARK: - Saving
 
-    private let writes = DispatchQueue(label: "com.raymondtian.claudetracker.state", qos: .utility)
+    private lazy var writer = StateWriter(
+        url: files.state,
+        queue: DispatchQueue(label: "com.raymondtian.claudetracker.state", qos: .utility),
+        report: { FileHandle.standardError.write(Data("\($0)\n".utf8)) })
 
     func save() {
-        let snapshot = UncheckedBox(state)
-        let url = files.state
-        writes.async {
-            autoreleasepool {
-                do { try TokenMath.saveState(snapshot.value, url) }
-                catch { FileHandle.standardError.write(Data("Couldn't save \(url.path): \(error)\n".utf8)) }
-            }
+        lastSave = ProcessInfo.processInfo.systemUptime
+        writer.save(state)
+    }
+
+    /// When `save` last ran (system uptime).
+    private var lastSave = -Double.infinity
+    private var scanSaveWaiting = false
+
+    /// Saves what a scan read, at most once a minute (`ScanPacing`). A save
+    /// for any other reason writes it too. The offsets and totals are always
+    /// saved together, so after a crash the lines read since are read again
+    /// and counted once.
+    private func saveAfterScan() {
+        let delay = ScanPacing.scanSaveDelay(sinceLastSave: ProcessInfo.processInfo.systemUptime - lastSave)
+        guard delay > 0 else { save(); return }
+        guard !scanSaveWaiting else { return }
+        scanSaveWaiting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            onMain { self?.saveWaitingScan() }
         }
     }
 
-    func flushWrites() { writes.sync {} }
+    private func saveWaitingScan() {
+        guard scanSaveWaiting else { return }
+        scanSaveWaiting = false
+        save()
+    }
+
+    func flushWrites() {
+        saveWaitingScan()
+        writer.flush()
+    }
 
     /// Runs `body`, logging (to ~/Library/Logs/ClaudeTracker/agent.err.log) instead of stopping on an error.
     func attempt(_ what: String, _ body: () throws -> Void) {
@@ -395,18 +509,31 @@ final class AppController {
         } else {
             panel.closeRangePopup()
         }
+        // Settings is drawn only while it's open; opening it draws it first.
+        if settingsWindow.isOpen {
+            settingsFitIDs = renderSettings(detected: detected)
+        }
+        var windowIDs = settingsFitIDs
+        if trackingWindow.isShown {  // Show more renders it just before it opens
+            windowIDs.formUnion(renderTrackingWindow(detected: detected, selected: view.key))
+        }
+        windowFitIDs = windowIDs
+        OpenRows.prune(&windowOpenRows, present: windowIDs)
+        lastDrawn = (ProcessInfo.processInfo.systemUptime, drawInputs)
+    }
+
+    /// The "Read more" ids the Settings window last drew.
+    private var settingsFitIDs = Set<String>()
+
+    /// Draws the Settings window; returns its "Read more" ids.
+    private func renderSettings(detected: [String]) -> Set<String> {
         let settings = PanelModel.fitted(
             PanelModel.settingsTab(state, intervalChoices: AppState.scanIntervalChoices, detected: detected,
                                    updateStatus: updateStatus, showCredits: aboutShowsCredits,
                                    toolsExpanded: toolsExpanded),
             measure: TextMeasures.live, open: windowOpenRows)
         settingsWindow.render(settings.tab)
-        var windowIDs = settings.ids
-        if trackingWindow.isShown {  // Show more renders it just before it opens
-            windowIDs.formUnion(renderTrackingWindow(detected: detected, selected: view.key))
-        }
-        windowFitIDs = windowIDs
-        OpenRows.prune(&windowOpenRows, present: windowIDs)
+        return settings.ids
     }
 
     /// Draws the Tracking window (Show more) with its "Read more" links;
@@ -471,6 +598,7 @@ final class AppController {
     /// when nothing else changed; any other tab is drawn only if the scan
     /// found something new.
     private func liveScanned(changed: Bool) {
+        if changed { liveVersion &+= 1 }
         let liveShown = panel.isShown && panel.selected == "sessions"
         if (changed && (panel.isShown || settingsWindow.isShown || trackingWindow.isShown)) || liveShown {
             renderPanel()
@@ -504,6 +632,8 @@ final class AppController {
             return
         case .openSettings:
             panel.close()
+            settingsFitIDs = renderSettings(detected: detectedTools)
+            windowFitIDs.formUnion(settingsFitIDs)
             settingsWindow.show()
         case .leaderboardSetup: startLeaderboardSetup()
         case .leaderboardShare: shareFriendCode()

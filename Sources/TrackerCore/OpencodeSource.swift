@@ -155,14 +155,66 @@ public enum OpencodeSource {
         if !FileManager.default.fileExists(atPath: dbPath.path) {
             return
         }
+        // Read before the database, so a write during the read is seen next time.
+        let files = filesSignature(dbPath)
+        if let last = lastScan(dbPath.path), last == scanKey(files: files, sourceState: sourceState) {
+            return  // nothing opencode or this app changed since the last read
+        }
         do {
             let current = try readOpencode(dbPath)
             let merged = UsageStats.mergeMaxDaily(saved, current)
             sourceState["daily"] = merged
             scanBYOK(&sourceState, dbPath: dbPath, daily: merged)
+            noteScan(dbPath.path, scanKey(files: files, sourceState: sourceState))
         } catch {
+            noteScan(dbPath.path, nil)
             sourceState["error"] = "opencode's database couldn't be read (\(error))"
         }
+    }
+
+    // MARK: - Skipping an unchanged database
+
+    /// What the last successful read saw, by database path. Memory only, so
+    /// each launch (and a new version of the app) reads the database once.
+    private static var scans = [String: String]()
+    private static let scansLock = NSLock()
+
+    private static func lastScan(_ path: String) -> String? {
+        scansLock.lock()
+        defer { scansLock.unlock() }
+        return scans[path]
+    }
+
+    private static func noteScan(_ path: String, _ key: String?) {
+        scansLock.lock()
+        defer { scansLock.unlock() }
+        scans[path] = key
+    }
+
+    /// Size, modification time and identity of the database, its write-ahead
+    /// log (where new messages land first) and `auth.json` beside it. Reading
+    /// the database opens it, which writes to its `-shm` file, so that one is
+    /// left out.
+    static func filesSignature(_ dbPath: URL) -> String {
+        let folder = dbPath.deletingLastPathComponent()
+        let paths = [dbPath.path, dbPath.path + "-wal", folder.appendingPathComponent("auth.json").path]
+        return paths.map { path in
+            var info = stat()
+            guard stat(path, &info) == 0 else { return "-" }
+            let mtime = Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec)
+            return "\(info.st_size):\(mtime):\(info.st_ino)"
+        }.joined(separator: "|")
+    }
+
+    /// The files' signature plus what a read's result depends on in
+    /// `sourceState`: the saved days it merges with and the model list the
+    /// catalog step adds to (account fetches change it too).
+    static func scanKey(files: String, sourceState: JSONObject) -> String {
+        let daily = sourceState.object("daily") ?? [:]
+        let byok = sourceState.object("byok") ?? [:]
+        let models = byok.object("models")?.count ?? 0
+        let providers = AppState.strings(byok["providers"]).joined(separator: ",")
+        return "\(files)#\(daily.count):\(SourceFile.total(daily))#\(models)#\(providers)"
     }
 
     // MARK: - BYOK credentials, catalog models and limits

@@ -71,15 +71,19 @@ public enum JSON {
 
     // MARK: - Data
 
-    /// JSON bytes for `value`, compact like Python's `json.dumps`.
-    public static func encode(_ value: Any) throws -> Data {
+    /// JSON bytes for `value`, compact like Python's `json.dumps`. With
+    /// `sortedKeys`, the same value always gives the same bytes.
+    public static func encode(_ value: Any, sortedKeys: Bool = false) throws -> Data {
         // JSONSerialization raises an Objective-C exception (which Swift
         // can't catch) for values it can't write, so check first.
         guard JSONSerialization.isValidJSONObject([value]) else {
             throw InvalidValue(description: "not valid JSON: \(value)")
         }
-        return try JSONSerialization.data(
-            withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])
+        var options: JSONSerialization.WritingOptions = [.fragmentsAllowed, .withoutEscapingSlashes]
+        if sortedKeys {
+            options.insert(.sortedKeys)
+        }
+        return try JSONSerialization.data(withJSONObject: value, options: options)
     }
 
     /// The JSON value in `data`, or nil if it isn't valid JSON.

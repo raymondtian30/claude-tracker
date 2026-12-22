@@ -180,13 +180,23 @@ public enum TokenMath {
     /// Every jsonl file under `dir`, as `str(path)` would spell it in
     /// Python, so the keys of state["file_offsets"] stay the same.
     static func jsonlFiles(in dir: URL) -> [String] {
+        jsonlFileSizes(in: dir).keys.sorted()
+    }
+
+    /// `jsonlFiles` with each file's size in bytes, read from the same walk
+    /// (it looks up every entry's attributes anyway). nil for anything that
+    /// isn't a regular file, such as a link, whose size isn't the log's.
+    static func jsonlFileSizes(in dir: URL) -> [String: Int?] {
         let root = dir.path
-        guard let walker = FileManager.default.enumerator(atPath: root) else { return [] }
-        var files = [String]()
+        guard let walker = FileManager.default.enumerator(atPath: root) else { return [:] }
+        var files = [String: Int?]()
         while let relative = walker.nextObject() as? String {
-            guard relative.hasSuffix(".jsonl"), walker.fileAttributes?[.type] as? FileAttributeType != .typeDirectory
-            else { continue }
-            files.append(root + "/" + relative)
+            guard relative.hasSuffix(".jsonl") else { continue }
+            let attributes = walker.fileAttributes
+            let type = attributes?[.type] as? FileAttributeType
+            guard type != .typeDirectory else { continue }
+            let size = type == .typeRegular ? (attributes?[.size] as? NSNumber)?.intValue : nil
+            files[root + "/" + relative] = size
         }
         return files
     }
@@ -203,8 +213,13 @@ public enum TokenMath {
         var daily = state.object("daily") ?? [:]
         var limitHits = state.object("claude_limit_hits") ?? [:]
         // Prune offsets only after collecting every account's files.
-        let primary = Set(jsonlFiles(in: projectsDir))
-        let currentFiles = primary.union(additionalDirs.flatMap { jsonlFiles(in: $0) })
+        let primarySizes = jsonlFileSizes(in: projectsDir)
+        var sizes = primarySizes
+        for dir in additionalDirs {
+            sizes.merge(jsonlFileSizes(in: dir)) { first, _ in first }
+        }
+        let primary = Set(primarySizes.keys)
+        let currentFiles = Set(sizes.keys)
 
         for trackedPath in offsets.keys where !currentFiles.contains(trackedPath) {
             offsets[trackedPath] = nil
@@ -220,6 +235,12 @@ public enum TokenMath {
         }
         for path in currentFiles {
             let offset = offsets.int(path) ?? 0
+            // Nothing written since the last read: don't open the file. Most
+            // logs are finished sessions, and every scan used to open them all.
+            if let size = sizes[path] ?? nil, size == offset {
+                offsets[path] = offset
+                continue
+            }
             let (tokens, newOffset) = try sumUsageSince(path, offset: offset) { entry in
                 if primary.contains(path) { noteLimit(entry, &limitHits) }
                 UsageStats.recordEntry(&daily, entry)
